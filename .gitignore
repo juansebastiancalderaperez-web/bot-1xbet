@@ -1,0 +1,13 @@
+.env
+data/
+logs/
+tmp/
+*.db
+*.db-wal
+*.db-shm
+*.db.backup-*
+__pycache__/
+.venv/
+.streamlit/secrets.toml
+com.bot1xbet.runner.plist
+.DS_Store

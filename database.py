@@ -330,6 +330,12 @@ class SignalDB:
         return dict(row) if row else None
 
     # -- metricas -----------------------------------------------------------
+    def get_metrics(
+        self, bankroll_inicial: Optional[float] = None
+    ) -> Dict[str, float]:
+        """Alias de ``stats()`` para consumidores de notificaciones/dashboard."""
+        return self.stats(bankroll_inicial)
+
     def stats(self, bankroll_inicial: Optional[float] = None) -> Dict[str, float]:
         """Metricas globales del historial."""
         bankroll_inicial = float(bankroll_inicial if bankroll_inicial is not None else config.BANKROLL_INICIAL)

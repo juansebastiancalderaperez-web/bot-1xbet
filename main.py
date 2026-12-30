@@ -495,6 +495,20 @@ def pregame_rejection_reason(
     return ""
 
 
+def attach_balance_metrics(signal: Dict[str, Any], db: SignalDB) -> None:
+    """Adjunta a la senal las metricas que usa el mensaje de ntfy."""
+    try:
+        metrics = db.get_metrics()
+    except Exception as exc:  # una notificacion no debe romper el escaneo
+        logger.debug("No se pudieron leer metricas para la alerta: %s", exc)
+        return
+    signal["banca_actual"] = metrics.get("banca_actual")
+    signal["beneficio_neto"] = metrics.get("neto")
+    signal["yield"] = metrics.get("yield")
+    signal["stake_pendiente"] = metrics.get("stake_pendiente")
+    signal["pendientes"] = metrics.get("pendientes")
+
+
 def analyze_events(
     sport_key: str,
     events: List[EventOdds],
@@ -651,6 +665,7 @@ def analyze_events(
                 seen.append(signal)
 
             if use_notify:
+                attach_balance_metrics(signal, db)
                 if notifier.send_signal(signal, signal["alerta_ia"]):
                     db.mark_notificado(signal_id)
                     counters["enviadas"] += 1
@@ -776,6 +791,12 @@ def run_scan(args: argparse.Namespace) -> int:
 
     db = SignalDB()
     try:
+        notifier = NtfyNotifier()
+        if args.no_notify or args.dry_run:
+            logger.info("Notificaciones push desactivadas en esta ejecucion.")
+        elif not notifier.configured:
+            logger.warning("ntfy sin configurar correctamente: las alertas no se enviaran.")
+
         # Paper trading: antes de buscar senales nuevas, liquida las pendientes
         # cuyo partido ya termino. No se hace en demo ni dry-run.
         if not args.demo and not args.dry_run:
@@ -791,6 +812,10 @@ def run_scan(args: argparse.Namespace) -> int:
                         settlement["liquidadas"],
                         settlement["pendientes"],
                     )
+                    if settlement["liquidadas"] and not args.no_notify:
+                        notifier.send_settlement_summary(
+                            settlement, db.get_metrics()
+                        )
                 except Exception as exc:  # no debe tumbar el escaneo
                     logger.warning(
                         "Auto-liquidacion: error inesperado: %s", exc, exc_info=True
@@ -806,12 +831,6 @@ def run_scan(args: argparse.Namespace) -> int:
         ai_writer = AIAlertWriter(enabled=not args.no_ai)
         if not ai_writer.available:
             logger.info("Redaccion con IA desactivada: se usara la plantilla de respaldo.")
-
-        notifier = NtfyNotifier()
-        if args.no_notify or args.dry_run:
-            logger.info("Notificaciones push desactivadas en esta ejecucion.")
-        elif not notifier.configured:
-            logger.warning("ntfy sin configurar correctamente: las alertas no se enviaran.")
 
         client: Optional[OddsPapiClient] = None
         if not args.demo:
@@ -1043,6 +1062,20 @@ def settle_only() -> int:
             f"Sin estadistica: {summary['sin_stats']} | "
             f"Errores: {summary['errores']}"
         )
+        metrics = db.get_metrics()
+        print(
+            f"Banca actual: {metrics['banca_actual']:.2f} USD "
+            f"({metrics['neto']:+.2f} USD | Yield {metrics['yield']:+.2f}%)"
+        )
+        if metrics.get("stake_pendiente", 0) > 0:
+            print(
+                f"Stake pendiente: {metrics['stake_pendiente']:.2f} USD "
+                f"({int(metrics['pendientes'])} pendiente(s))"
+            )
+        if summary["liquidadas"]:
+            notifier = NtfyNotifier()
+            if notifier.configured:
+                notifier.send_settlement_summary(summary, metrics)
         return 0
     finally:
         db.close()

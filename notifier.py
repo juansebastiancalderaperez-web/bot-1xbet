@@ -62,6 +62,44 @@ def _num(value: Any, decimals: int = 1) -> str:
         return "?"
 
 
+def format_balance_line(metrics: Mapping[str, Any]) -> str:
+    """Linea comun de balance para alertas y resumenes.
+
+    Ejemplo:
+        Banca actual: 578.47 USD (+78.47 USD | Yield +17.40%)
+        ... | Stake pendiente: 4.00 USD (1 pendiente(s))
+    """
+    if not metrics:
+        return ""
+    lines = [
+        f"Banca actual: {_money(metrics.get('banca_actual'))} USD "
+        f"({float(metrics.get('neto') or 0):+.2f} USD | "
+        f"Yield {float(metrics.get('yield') or 0):+.2f}%)"
+    ]
+    try:
+        pending_stake = float(metrics.get("stake_pendiente") or 0)
+        pending_count = int(metrics.get("pendientes") or 0)
+    except (TypeError, ValueError):
+        pending_stake, pending_count = 0.0, 0
+    if pending_stake > 0:
+        lines.append(
+            f"Stake pendiente: {pending_stake:.2f} USD "
+            f"({pending_count} pendiente(s))"
+        )
+    return "\n".join(lines)
+
+
+def _balance_from_signal(signal: Mapping[str, Any]) -> Dict[str, Any]:
+    """Extrae las metricas ya adjuntadas por main.py a la senal."""
+    return {
+        "banca_actual": signal.get("banca_actual"),
+        "neto": signal.get("beneficio_neto"),
+        "yield": signal.get("yield"),
+        "stake_pendiente": signal.get("stake_pendiente"),
+        "pendientes": signal.get("pendientes"),
+    }
+
+
 def format_signal_message(signal: Mapping[str, Any], ai_text: str = "") -> str:
     """Cuerpo de la notificacion con todos los detalles de la apuesta."""
     lines = [
@@ -86,6 +124,10 @@ def format_signal_message(signal: Mapping[str, Any], ai_text: str = "") -> str:
         f"Monto sugerido: {_num(signal.get('stake_usd'), 0)} USD",
     ]
 
+    balance = format_balance_line(_balance_from_signal(signal))
+    if balance:
+        lines += ["", balance]
+
     if ai_text:
         lines += ["", f"IA: {ai_text}"]
 
@@ -95,6 +137,40 @@ def format_signal_message(signal: Mapping[str, Any], ai_text: str = "") -> str:
     if len(message) > MAX_BODY_CHARS:
         message = message[: MAX_BODY_CHARS - 3].rstrip() + "..."
     return message
+
+
+def format_settlement_message(
+    summary: Mapping[str, Any], metrics: Mapping[str, Any]
+) -> str:
+    """Resumen breve de una auto-liquidacion con el balance final."""
+    lines = ["Auto-liquidacion de apuestas", ""]
+    lines.append(f"Revisadas: {summary.get('revisadas', 0)}")
+    lines.append(f"Liquidadas: {summary.get('liquidadas', 0)}")
+    lines.append(f"Pendientes: {summary.get('pendientes', 0)}")
+    if summary.get("sin_partido"):
+        lines.append(f"Sin partido: {summary.get('sin_partido', 0)}")
+    if summary.get("sin_stats"):
+        lines.append(f"Sin estadistica: {summary.get('sin_stats', 0)}")
+
+    results = [
+        item
+        for item in summary.get("resultados", [])
+        if str(item.get("estado") or "").upper() != "PENDIENTE"
+    ]
+    if results:
+        lines.append("")
+        for item in results[:10]:
+            gain = item.get("ganancia")
+            gain_text = f"{float(gain):+.2f} USD" if gain is not None else "-"
+            lines.append(
+                f"{item.get('partido', '?')} | {item.get('mercado', '?')} | "
+                f"{item.get('estado', '?')} | {gain_text}"
+            )
+
+    balance = format_balance_line(metrics)
+    if balance:
+        lines += ["", balance]
+    return "\n".join(lines)
 
 
 def format_signal_title(signal: Mapping[str, Any]) -> str:
@@ -208,6 +284,16 @@ class NtfyNotifier:
             title=format_signal_title(signal),
             message=format_signal_message(signal, ai_text),
             priority="high",
+        )
+
+    def send_settlement_summary(
+        self, summary: Mapping[str, Any], metrics: Mapping[str, Any]
+    ) -> bool:
+        return self.send(
+            title="Auto-liquidacion completada",
+            message=format_settlement_message(summary, metrics),
+            priority="default",
+            tags="bank",
         )
 
     def send_test(self) -> bool:
